@@ -407,6 +407,13 @@ pub fn cmd(args: Args, color: crate::Color) -> anyhow::Result<()> {
     };
 
     if let Some(path) = &args.output_file.filter(|_| !redirect_stdout) {
+        if let Some(parent) = path.parent()
+            && !parent.as_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("output directory '{parent}' could not be created"))?;
+        }
+
         std::fs::write(path, output)
             .with_context(|| format!("output file {path} could not be written"))?;
     } else {
