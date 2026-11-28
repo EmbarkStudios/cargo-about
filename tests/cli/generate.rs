@@ -4,6 +4,30 @@ use anyhow::Result;
 use predicates::prelude::*;
 
 #[test]
+fn creates_missing_output_directories() -> Result<()> {
+    let package = Package::builder().build()?;
+    let output = package
+        .dir
+        .path()
+        .join("nested")
+        .join("directories")
+        .join("licenses.html");
+
+    CargoAbout::new(&package)?
+        .generate()
+        .arg("-o")
+        .arg(output.to_str().expect("temporary path should be UTF-8"))
+        .template(package.template()?)
+        .assert()
+        .success()
+        .stdout("");
+
+    assert!(output.is_file());
+
+    Ok(())
+}
+
+#[test]
 fn fails_when_templates_arg_missing() -> Result<()> {
     let package = Package::builder().build()?;
 
