@@ -231,6 +231,7 @@ pub fn generate<'kl>(
         // Sort the krates that use a license lexicographically
         for lic in &mut licenses {
             lic.used_by.sort_by(|a, b| a.krate.id.cmp(&b.krate.id));
+            lic.used_by.dedup_by(|a, b| a.krate.id == b.krate.id);
         }
 
         licenses.sort_by(|a, b| a.id.cmp(&b.id));

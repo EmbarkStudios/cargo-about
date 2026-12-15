@@ -444,3 +444,29 @@ fn fails_when_dependency_has_non_accepted_license_field() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn reports_package_once_when_it_has_identical_license_files() -> Result<()> {
+    let license_text = mit_license_text("2022", "Big Birdz");
+
+    let package = Package::builder()
+        .name("package-a")
+        .license(Some("MIT"))
+        .file("LICENSE-MIT", &license_text)
+        .file("nested/LICENSE-MIT", &license_text)
+        .file(
+            ABOUT_TEMPLATE_FILENAME,
+            "{{#each licenses}}{{#each used_by}}{{crate.name}};{{/each}}{{/each}}",
+        )
+        .accepted(&["MIT"])
+        .build()?;
+
+    CargoAbout::new(&package)?
+        .generate()
+        .template(package.template()?)
+        .assert()
+        .success()
+        .stdout("package-a;\n");
+
+    Ok(())
+}
