@@ -7,7 +7,7 @@
 Installs cargo-about, initializes your project with a default configuration, then generates a licenses.html file.
 
 ```bash
-cargo install --locked cargo-about && cargo about init && cargo about generate -o licenses.html about.hbs
+cargo install --locked --features cli cargo-about && cargo about init && cargo about generate -o licenses.html about.hbs
 ```
 
 ## Command Line Interface
