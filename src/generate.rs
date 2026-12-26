@@ -101,6 +101,14 @@ pub fn generate<'kl>(
                 let mut license_texts = Vec::new();
                 match &license.license {
                     spdx::LicenseItem::Spdx { id, .. } => {
+                        let (lic_name, lic_id) = match &license.addition {
+                            Some(addition) => (
+                                format!("{} WITH {addition}", id.full_name),
+                                format!("{} WITH {addition}", id.name),
+                            ),
+                            None => (id.full_name.to_owned(), id.name.to_owned()),
+                        };
+
                         // Attempt to retrieve the actual license file from the crate, note that in some cases
                         // _sigh_ there are actually multiple license texts for the same license with different
                         // copyright holders/authors/attribution so we can't just return 1
@@ -112,23 +120,44 @@ pub fn generate<'kl>(
                                     licenses::LicenseFileKind::Text(text)
                                     | licenses::LicenseFileKind::AddendumText(text, _) => {
                                         // Check if this is the actual license file we want
-                                        match &lf.license {
+                                        let has_addition = match &lf.license {
                                             LicenseSource::Detected(did) => {
-                                                if did != id { return None; }
-                                            }
-                                            LicenseSource::Clarified(expr) => {
-                                                if !expr.requirements().any(|req| {
-                                                    req.req.license.id().is_some_and(|did| did == *id)
-                                                }) {
+                                                if did != id {
                                                     return None;
                                                 }
+                                                false
                                             }
+                                            LicenseSource::Clarified(expr) => {
+                                                let mut matched = false;
+                                                let mut has_add = false;
+                                                for req in expr.requirements() {
+                                                    if req.req.license.id().is_some_and(|did| did == *id) {
+                                                        matched = true;
+                                                        if req.req.addition == license.addition {
+                                                            has_add = true;
+                                                        }
+                                                    }
+                                                }
+                                                if !matched {
+                                                    return None;
+                                                }
+                                                has_add
+                                            }
+                                        };
+
+                                        let mut text = text.clone();
+                                        if !has_addition
+                                            && let Some(spdx::AdditionItem::Spdx(exc)) =
+                                                &license.addition
+                                        {
+                                            text.push_str("\n\n");
+                                            text.push_str(exc.text());
                                         }
 
                                         Some(License {
-                                            name: id.full_name.to_owned(),
-                                            id: id.name.to_owned(),
-                                            text: text.clone(),
+                                            name: lic_name.clone(),
+                                            id: lic_id.clone(),
+                                            text,
                                             source_path: Some(lf.path.clone()),
                                             used_by: Vec::new(),
                                             first_of_kind: false,
@@ -144,12 +173,18 @@ pub fn generate<'kl>(
                                 krate_license.krate
                             );
 
+                            let mut text = id.text().to_owned();
+                            if let Some(spdx::AdditionItem::Spdx(exc)) = &license.addition {
+                                text.push_str("\n\n");
+                                text.push_str(exc.text());
+                            }
+
                             // If the crate doesn't have the actual license file,
                             // fallback to the canonical license text and emit a warning
                             license_texts.push(License {
-                                name: id.full_name.to_owned(),
-                                id: id.name.to_owned(),
-                                text: id.text().to_owned(),
+                                name: lic_name,
+                                id: lic_id,
+                                text,
                                 source_path: None,
                                 used_by: Vec::new(),
                                 first_of_kind: false,
@@ -278,4 +313,140 @@ pub fn generate<'kl>(
         licenses,
         crates,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Krate;
+    use krates::cm;
+
+    fn dummy_krate(name: &str) -> Krate {
+        Krate(cm::Package {
+            name: name.to_owned(),
+            version: semver::Version::new(0, 1, 0),
+            authors: Vec::new(),
+            id: cm::PackageId {
+                repr: format!("{name} 0.1.0 (path+file:///{name})"),
+            },
+            source: None,
+            description: None,
+            dependencies: Vec::new(),
+            license: None,
+            license_file: None,
+            targets: Vec::new(),
+            features: BTreeMap::new(),
+            manifest_path: "Cargo.toml".into(),
+            categories: Vec::new(),
+            keywords: Vec::new(),
+            readme: None,
+            repository: None,
+            homepage: None,
+            documentation: None,
+            edition: cm::Edition::E2021,
+            metadata: serde_json::Value::Null,
+            links: None,
+            publish: None,
+            default_run: None,
+            rust_version: None,
+        })
+    }
+
+    fn resolve_single(expr: &str) -> licenses::Resolved {
+        let parsed = spdx::Expression::parse(expr).unwrap();
+        licenses::Resolved {
+            licenses: parsed.requirements().map(|r| r.req.clone()).collect(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn canonical_fallback_includes_exception_name_id_and_text() {
+        let krate = dummy_krate("with-exception");
+        let nfos = vec![licenses::KrateLicense {
+            krate: &krate,
+            lic_info: LicenseInfo::Expr(
+                spdx::Expression::parse("GPL-3.0-only WITH Classpath-exception-2.0").unwrap(),
+            ),
+            license_files: Vec::new(),
+        }];
+        let resolved = vec![Some(resolve_single(
+            "GPL-3.0-only WITH Classpath-exception-2.0",
+        ))];
+
+        let list = generate(&nfos, &resolved, |_| {}).unwrap();
+
+        assert_eq!(list.licenses.len(), 1);
+        let lic = &list.licenses[0];
+        assert_eq!(lic.id, "GPL-3.0-only WITH Classpath-exception-2.0");
+        assert_eq!(
+            lic.name,
+            "GNU General Public License v3.0 only WITH Classpath-exception-2.0"
+        );
+        let exc = spdx::exception_id("Classpath-exception-2.0").unwrap();
+        assert!(lic.text.contains(exc.text()));
+        assert_eq!(list.overview.len(), 1);
+        assert_eq!(
+            list.overview[0].id,
+            "GPL-3.0-only WITH Classpath-exception-2.0"
+        );
+        assert_eq!(
+            list.overview[0].name,
+            "GNU General Public License v3.0 only WITH Classpath-exception-2.0"
+        );
+    }
+
+    #[test]
+    fn detected_base_license_file_appends_exception_text() {
+        let krate = dummy_krate("apache-llvm");
+        let apache = spdx::license_id("Apache-2.0").unwrap();
+        let llvm = spdx::exception_id("LLVM-exception").unwrap();
+        let nfos = vec![licenses::KrateLicense {
+            krate: &krate,
+            lic_info: LicenseInfo::Expr(
+                spdx::Expression::parse("Apache-2.0 WITH LLVM-exception").unwrap(),
+            ),
+            license_files: vec![licenses::LicenseFile {
+                license: LicenseSource::Detected(apache),
+                path: "LICENSE-APACHE".into(),
+                confidence: 1.0,
+                kind: licenses::LicenseFileKind::Text("Apache License Text".to_owned()),
+            }],
+        }];
+        let resolved = vec![Some(resolve_single("Apache-2.0 WITH LLVM-exception"))];
+
+        let list = generate(&nfos, &resolved, |_| {}).unwrap();
+
+        assert_eq!(list.licenses.len(), 1);
+        let lic = &list.licenses[0];
+        assert_eq!(lic.id, "Apache-2.0 WITH LLVM-exception");
+        assert_eq!(lic.name, "Apache License 2.0 WITH LLVM-exception");
+        assert_eq!(lic.text, format!("Apache License Text\n\n{}", llvm.text()));
+    }
+
+    #[test]
+    fn clarified_file_with_exception_does_not_duplicate_exception_text() {
+        let krate = dummy_krate("clarified-llvm");
+        let expr = spdx::Expression::parse("Apache-2.0 WITH LLVM-exception").unwrap();
+        let llvm = spdx::exception_id("LLVM-exception").unwrap();
+        let nfos = vec![licenses::KrateLicense {
+            krate: &krate,
+            lic_info: LicenseInfo::Expr(expr.clone()),
+            license_files: vec![licenses::LicenseFile {
+                license: LicenseSource::Clarified(expr),
+                path: "LICENSE".into(),
+                confidence: 1.0,
+                kind: licenses::LicenseFileKind::Text("Combined License + Exception".to_owned()),
+            }],
+        }];
+        let resolved = vec![Some(resolve_single("Apache-2.0 WITH LLVM-exception"))];
+
+        let list = generate(&nfos, &resolved, |_| {}).unwrap();
+
+        assert_eq!(list.licenses.len(), 1);
+        let lic = &list.licenses[0];
+        assert_eq!(lic.id, "Apache-2.0 WITH LLVM-exception");
+        assert_eq!(lic.text, "Combined License + Exception");
+        assert!(!lic.text.contains(llvm.text()));
+    }
 }
