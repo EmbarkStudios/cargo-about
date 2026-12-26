@@ -3,17 +3,51 @@ use cargo_about::licenses::fetch::GitCache;
 use krates::Utf8PathBuf as PathBuf;
 
 fn parse_subsection(s: &str) -> anyhow::Result<(Option<String>, Option<String>)> {
-    let pos = s
-        .find("!!")
+    let (start, end) = s
+        .split_once("!!")
         .with_context(|| format!("unable to find '!!' in {s}"))?;
-
-    let start = &s[..pos];
-    let end = &s[pos + 1..];
 
     Ok((
         (!start.is_empty()).then(|| start.to_owned()),
         (!end.is_empty()).then(|| end.to_owned()),
     ))
+}
+
+type SubsectionRange = (std::ops::Range<usize>, (Option<String>, Option<String>));
+
+fn resolve_subsections(
+    contents: &str,
+    subsections: Vec<(Option<String>, Option<String>)>,
+) -> anyhow::Result<Vec<SubsectionRange>> {
+    if subsections.is_empty() {
+        return Ok(vec![(0..contents.len(), (None, None))]);
+    }
+
+    let mut subs = Vec::with_capacity(subsections.len());
+
+    for (start, end) in subsections {
+        let start_ind = match &start {
+            Some(start) => contents
+                .find(start)
+                .with_context(|| format!("unable to find start text '{start}'"))?,
+            None => 0,
+        };
+
+        let end_ind = match &end {
+            Some(end) => {
+                contents[start_ind..]
+                    .find(end)
+                    .with_context(|| format!("unable to find end text '{end}'"))?
+                    + start_ind
+                    + end.len()
+            }
+            None => contents.len(),
+        };
+
+        subs.push((start_ind..end_ind, (start, end)));
+    }
+
+    Ok(subs)
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -125,35 +159,7 @@ pub fn cmd(args: Args) -> anyhow::Result<()> {
         }
     };
 
-    let subsections = if args.subsections.is_empty() {
-        vec![(0..contents.len(), (None, None))]
-    } else {
-        let mut subs = Vec::with_capacity(args.subsections.len());
-
-        for (start, end) in args.subsections {
-            let start_ind = match &start {
-                Some(start) => contents
-                    .find(start)
-                    .with_context(|| format!("unable to find start text '{start}'"))?,
-                None => 0,
-            };
-
-            let end_ind = match &end {
-                Some(end) => {
-                    contents[start_ind..]
-                        .find(end)
-                        .with_context(|| format!("unable to find end text '{end}'"))?
-                        + start_ind
-                        + end.len()
-                }
-                None => 0,
-            };
-
-            subs.push((start_ind..end_ind, (start, end)));
-        }
-
-        subs
-    };
+    let subsections = resolve_subsections(&contents, args.subsections)?;
 
     if contents.contains('\r') {
         log::warn!(
@@ -260,4 +266,45 @@ pub fn cmd(args: Args) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn parses_subsection_separator() {
+        assert_eq!(
+            parse_subsection("START!!END").unwrap(),
+            (Some("START".to_owned()), Some("END".to_owned()))
+        );
+        assert_eq!(
+            parse_subsection("START!!").unwrap(),
+            (Some("START".to_owned()), None)
+        );
+        assert_eq!(
+            parse_subsection("!!END").unwrap(),
+            (None, Some("END".to_owned()))
+        );
+        assert_eq!(parse_subsection("!!").unwrap(), (None, None));
+        assert!(parse_subsection("no-separator").is_err());
+    }
+
+    #[test]
+    fn resolves_subsection_ranges() {
+        let text = "header\nSTART middle END\ntrailer";
+
+        let subs =
+            resolve_subsections(text, vec![parse_subsection("START!!END").unwrap()]).unwrap();
+        assert_eq!(&text[subs[0].0.clone()], "START middle END");
+
+        let subs = resolve_subsections(text, vec![parse_subsection("START!!").unwrap()]).unwrap();
+        assert_eq!(&text[subs[0].0.clone()], "START middle END\ntrailer");
+
+        let subs = resolve_subsections(text, vec![parse_subsection("!!END").unwrap()]).unwrap();
+        assert_eq!(&text[subs[0].0.clone()], "header\nSTART middle END");
+
+        let subs = resolve_subsections(text, Vec::new()).unwrap();
+        assert_eq!(&text[subs[0].0.clone()], text);
+    }
 }
