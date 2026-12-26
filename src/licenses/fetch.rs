@@ -107,6 +107,22 @@ pub struct GitCache {
     http_client: Option<Client>,
 }
 
+pub fn default_client() -> Client {
+    use ureq::tls::{RootCerts, TlsConfig};
+
+    let prov = rustls::crypto::ring::default_provider();
+
+    Client::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .unversioned_rustls_crypto_provider(Arc::new(prov))
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .new_agent()
+}
+
 impl GitCache {
     pub fn maybe_offline(http_client: Option<Client>) -> Self {
         Self {
@@ -117,7 +133,7 @@ impl GitCache {
 
     pub fn online() -> Self {
         Self {
-            http_client: Some(Client::new_with_defaults()),
+            http_client: Some(default_client()),
             cache: Default::default(),
         }
     }
@@ -284,11 +300,27 @@ mod test {
     use super::*;
 
     #[test]
+    fn online_client_has_crypto_provider() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let _ = listener.accept();
+        });
+
+        let gc = GitCache::online();
+        let client = gc.http_client.as_ref().unwrap();
+        let res = client.get(&format!("https://{addr}/")).call();
+        assert!(res.is_err());
+
+        server.join().unwrap();
+    }
+
+    #[test]
     #[ignore = "online"]
     fn fetches_github() {
         let contents = GitHostFlavor::Github
             .fetch(
-                &Client::new_with_defaults(),
+                &default_client(),
                 &Url::parse("https://github.com/EmbarkStudios/cargo-about").unwrap(),
                 "6f0d247ee7f7b6842abc180c2e4e96581e454ca8", /* 0.3.0 commit */
                 Path::new("LICENSE-MIT"),
@@ -307,7 +339,7 @@ mod test {
     fn fetches_gitlab() {
         let contents = GitHostFlavor::Gitlab
             .fetch(
-                &Client::new_with_defaults(),
+                &default_client(),
                 &Url::parse("https://gitlab.com/veloren/veloren").unwrap(),
                 "f92c6fbd49269b6e2cad04ae229d3405a6656053",
                 Path::new("LICENSE"),
@@ -326,7 +358,7 @@ mod test {
     fn fetches_bitbucket() {
         let contents = GitHostFlavor::Bitbucket
             .fetch(
-                &Client::new_with_defaults(),
+                &default_client(),
                 &Url::parse("https://bitbucket.org/atlassian/pipelines-examples-rust/").unwrap(),
                 "581100fe400cd0cfb17f54c2aa26121181f82646",
                 Path::new("README.md"),
