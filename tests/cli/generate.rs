@@ -444,3 +444,77 @@ fn fails_when_dependency_has_non_accepted_license_field() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn fails_when_clarification_invalid_with_fail_flag() -> Result<()> {
+    let about_toml = r#"
+accepted = ["MIT"]
+
+[package.clarify]
+license = "MIT"
+[[package.clarify.files]]
+path = "MISSING-LICENSE"
+checksum = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+"#;
+
+    let package = Package::builder()
+        .license(Some("MIT"))
+        .file("about.toml", about_toml)
+        .build()?;
+    let output_path = package.dir.join("about.html");
+
+    CargoAbout::new(&package)?
+        .generate()
+        .arg("--fail")
+        .arg("-o")
+        .arg(output_path.to_str().unwrap())
+        .template(package.template()?)
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "failed to validate all files specified in clarification for crate package 0.0.0",
+        ))
+        .stderr(predicates::str::contains(
+            "failed to validate 1 clarification(s), unable to generate output",
+        ));
+
+    assert!(!output_path.exists());
+
+    Ok(())
+}
+
+#[test]
+fn warns_and_falls_back_when_clarification_invalid_without_fail_flag() -> Result<()> {
+    let about_toml = r#"
+accepted = ["MIT"]
+
+[package.clarify]
+license = "MIT"
+[[package.clarify.files]]
+path = "MISSING-LICENSE"
+checksum = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+"#;
+
+    let package = Package::builder()
+        .license(Some("MIT"))
+        .file("about.toml", about_toml)
+        .build()?;
+    let output_path = package.dir.join("about.html");
+
+    CargoAbout::new(&package)?
+        .generate()
+        .arg("-o")
+        .arg(output_path.to_str().unwrap())
+        .template(package.template()?)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains(
+            "failed to validate all files specified in clarification for crate package 0.0.0",
+        ));
+
+    let rendered = std::fs::read_to_string(&output_path)?;
+    assert!(overview_count(1).eval(&rendered));
+    assert!(licenses_count(1).eval(&rendered));
+
+    Ok(())
+}

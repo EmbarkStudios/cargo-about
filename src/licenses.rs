@@ -128,6 +128,28 @@ impl Gatherer {
         cfg: &config::Config,
         client: Option<Client>,
     ) -> Vec<KrateLicense<'krate>> {
+        self.gather_inner(krates, cfg, client, false)
+            .expect("gather without fail_on_clarification cannot fail")
+    }
+
+    /// Like [`Self::gather`], but returns an error if any configured crate
+    /// clarification fails to retrieve or validate its files.
+    pub fn gather_strict<'krate>(
+        self,
+        krates: &'krate Krates,
+        cfg: &config::Config,
+        client: Option<Client>,
+    ) -> anyhow::Result<Vec<KrateLicense<'krate>>> {
+        self.gather_inner(krates, cfg, client, true)
+    }
+
+    fn gather_inner<'krate>(
+        self,
+        krates: &'krate Krates,
+        cfg: &config::Config,
+        client: Option<Client>,
+        fail_on_clarification: bool,
+    ) -> anyhow::Result<Vec<KrateLicense<'krate>>> {
         let mut licensed_krates = Vec::with_capacity(krates.len());
 
         let threshold = self.threshold;
@@ -172,13 +194,24 @@ impl Gatherer {
 
         // Clarifications are user supplied and thus take precedence over any
         // machine gathered data
-        self.gather_clarified(krates, cfg, &git_cache, &mut licensed_krates);
+        let clarification_errors = self.gather_clarified(
+            krates,
+            cfg,
+            &git_cache,
+            &mut licensed_krates,
+            fail_on_clarification,
+        );
+        if fail_on_clarification && clarification_errors > 0 {
+            anyhow::bail!(
+                "failed to validate {clarification_errors} clarification(s), unable to generate output"
+            );
+        }
 
         // Finally, crawl the crate sources on disk to try and determine licenses
         self.gather_file_system(krates, &strategy, &mut licensed_krates);
 
         licensed_krates.sort();
-        licensed_krates
+        Ok(licensed_krates)
     }
 
     #[allow(clippy::unused_self)]
@@ -188,7 +221,10 @@ impl Gatherer {
         cfg: &config::Config,
         gc: &fetch::GitCache,
         licensed_krates: &mut Vec<KrateLicense<'k>>,
-    ) {
+        fail_on_clarification: bool,
+    ) -> usize {
+        let mut errors = 0;
+
         for (krate, clarification) in krates.krates().filter_map(|krate| {
             cfg.crates
                 .get(&krate.name)
@@ -212,13 +248,22 @@ impl Gatherer {
                         );
                     }
                     Err(e) => {
-                        log::warn!(
-                            "failed to validate all files specified in clarification for crate {krate}: {e:#}"
-                        );
+                        errors += 1;
+                        if fail_on_clarification {
+                            log::error!(
+                                "failed to validate all files specified in clarification for crate {krate}: {e:#}"
+                            );
+                        } else {
+                            log::warn!(
+                                "failed to validate all files specified in clarification for crate {krate}: {e:#}"
+                            );
+                        }
                     }
                 }
             }
         }
+
+        errors
     }
 
     fn gather_file_system<'k>(

@@ -64,6 +64,8 @@ pub struct Args {
     ///    file(s) will fallback to the default license file, missing eg.
     ///    copyright information in the license that would be retrieved from
     ///    the original git repo for the crate in question
+    /// 2. Configured `clarify.git` entries for registry crates cannot be
+    ///    fetched; with `--fail` this returns an error instead of falling back
     #[arg(long)]
     offline: bool,
     /// Assert that `Cargo.lock` will remain unchanged
@@ -358,10 +360,14 @@ pub fn cmd(args: Args, color: crate::Color) -> anyhow::Result<()> {
         None
     };
 
-    let summary = licenses::Gatherer::with_store(std::sync::Arc::new(store))
+    let gatherer = licenses::Gatherer::with_store(std::sync::Arc::new(store))
         .with_confidence_threshold(args.threshold)
-        .with_max_depth(cfg.max_depth.map(|md| md as _))
-        .gather(&krates, &cfg, client);
+        .with_max_depth(cfg.max_depth.map(|md| md as _));
+    let summary = if args.fail {
+        gatherer.gather_strict(&krates, &cfg, client)?
+    } else {
+        gatherer.gather(&krates, &cfg, client)
+    };
 
     let diag_cfg = term::Config::default();
 
