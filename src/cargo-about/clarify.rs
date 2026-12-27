@@ -53,6 +53,53 @@ pub struct Args {
     cmd: Subcommand,
 }
 
+fn push_unique_license<'a>(
+    seen: &mut Vec<&'a str>,
+    final_expression: &mut String,
+    name: &'a str,
+) -> bool {
+    if seen.contains(&name) {
+        return false;
+    }
+
+    if !seen.is_empty() {
+        final_expression.push_str(" AND ");
+    }
+
+    seen.push(name);
+    final_expression.push_str(name);
+    true
+}
+
+#[cfg(test)]
+#[allow(clippy::items_after_test_module)]
+mod dedup_tests {
+    use super::push_unique_license;
+
+    #[test]
+    fn deduplicates_exact_license_ids_not_substrings() {
+        let mut seen = Vec::new();
+        let mut expr = String::new();
+
+        assert!(push_unique_license(&mut seen, &mut expr, "MIT-0"));
+        assert!(push_unique_license(
+            &mut seen,
+            &mut expr,
+            "BSD-3-Clause-Clear"
+        ));
+        assert!(push_unique_license(&mut seen, &mut expr, "MIT"));
+        assert!(push_unique_license(&mut seen, &mut expr, "BSD-3-Clause"));
+        assert!(!push_unique_license(&mut seen, &mut expr, "MIT"));
+        assert!(!push_unique_license(&mut seen, &mut expr, "MIT-0"));
+
+        assert_eq!(
+            expr,
+            "MIT-0 AND BSD-3-Clause-Clear AND MIT AND BSD-3-Clause"
+        );
+        assert!(spdx::Expression::parse(&expr).is_ok());
+    }
+}
+
 pub fn cmd(args: Args) -> anyhow::Result<()> {
     let contents = match args.cmd {
         Subcommand::Path { root } => {
@@ -170,6 +217,7 @@ pub fn cmd(args: Args) -> anyhow::Result<()> {
         .max_passes(1);
 
     let mut final_expression = String::new();
+    let mut seen_licenses = Vec::new();
     let mut files = Vec::with_capacity(subsections.len());
 
     use cargo_about::licenses::config::ClarificationFile;
@@ -206,13 +254,7 @@ pub fn cmd(args: Args) -> anyhow::Result<()> {
 
         // Some license files (read: ring) can have duplicates of the same license
         // but with different copyright holders
-        if !final_expression.contains(license.name) {
-            if ind > 0 {
-                final_expression.push_str(" AND ");
-            }
-
-            final_expression.push_str(license.name);
-        } else {
+        if !push_unique_license(&mut seen_licenses, &mut final_expression, license.name) {
             log::info!(
                 "ignoring license '{}', already present in expression",
                 license.name
