@@ -46,7 +46,7 @@ impl<'de> Deserialize<'de> for Additional {
         let mut tab = de::TableHelper::new(value)?;
 
         let root = parse_path(&mut tab, "root")?;
-        let license = parse_expr(&mut tab, "license-file")?;
+        let license = parse_expr(&mut tab, "license")?;
         let license_file = parse_path(&mut tab, "license-file")?;
         let license_start = tab.optional("license-start");
         let license_end = tab.optional("license-end");
@@ -480,5 +480,26 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
 "#,
         )
         .expect("a clarification with `git` should parse");
+    }
+
+    #[test]
+    fn deserializes_additional_license_and_license_file() {
+        let mut value = toml_span::parse(
+            r#"
+root = "vendor/foo"
+license = "MIT"
+license-file = "vendor/foo/LICENSE"
+"#,
+        )
+        .expect("failed to parse toml");
+
+        let additional =
+            super::Additional::deserialize(&mut value).expect("valid Additional should parse");
+
+        assert_eq!(additional.root.as_str(), "vendor/foo");
+        assert_eq!(additional.license.as_ref(), "MIT");
+        assert_eq!(additional.license_file.as_str(), "vendor/foo/LICENSE");
+        assert_eq!(additional.license_start, None);
+        assert_eq!(additional.license_end, None);
     }
 }
