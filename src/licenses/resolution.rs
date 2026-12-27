@@ -219,6 +219,14 @@ mod synthesize_offset_tests {
     }
 }
 
+/// Finds the byte offset of the `package.license` value in `manifest` when it
+/// matches `expr` verbatim, avoiding false matches in comments or other fields.
+fn find_license_expr_offset(manifest: &str, expr: &str) -> Option<usize> {
+    let parsed = toml_span::parse(manifest).ok()?;
+    let license = parsed.pointer("/package/license")?;
+    (license.as_str() == Some(expr)).then_some(license.span.start)
+}
+
 /// Find the minimal set of required licenses for each crate.
 pub fn resolve(
     licenses: &[KrateLicense<'_>],
@@ -317,7 +325,7 @@ pub fn resolve(
 
             let expr_offset =
                 if let (LicenseInfo::Expr(expr), Some(manifest)) = (&kl.lic_info, &manifest) {
-                    manifest.find(expr.as_ref())
+                    find_license_expr_offset(manifest, expr.as_ref())
                 } else {
                     None
                 };
@@ -456,5 +464,27 @@ mod test {
                 .and_then(toml_span::Value::as_str),
             Some("MIT")
         );
+    }
+
+    #[test]
+    fn finds_package_license_offset_ignoring_comments_and_other_fields() {
+        let manifest = "# Licensed under MIT\n[package]\nname = \"mit-helper\"\ndescription = \"A MIT licensed crate\"\nlicense = \"MIT\"\n";
+        let offset = find_license_expr_offset(manifest, "MIT").expect("expected license offset");
+
+        assert_eq!(&manifest[offset..offset + 3], "MIT");
+        assert_eq!(offset, manifest.rfind("MIT").unwrap());
+    }
+
+    #[test]
+    fn returns_none_when_package_license_differs_or_is_inherited() {
+        let slash_manifest = "[package]\nname = \"demo\"\nlicense = \"MIT/Apache-2.0\"\n";
+        assert_eq!(
+            find_license_expr_offset(slash_manifest, "MIT OR Apache-2.0"),
+            None
+        );
+
+        let workspace_manifest =
+            "[package]\nname = \"mit-demo\"\ndescription = \"MIT\"\nlicense.workspace = true\n";
+        assert_eq!(find_license_expr_offset(workspace_manifest, "MIT"), None);
     }
 }
